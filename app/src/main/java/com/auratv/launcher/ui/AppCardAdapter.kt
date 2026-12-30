@@ -21,7 +21,10 @@ class AppCardAdapter(
     private val appRepository: AppRepository,
     private val prefs: LauncherPrefs,
     private val onAppClick: (AppItem) -> Unit,
-    private val onAppLongClick: (AppItem, String, List<AppItem>) -> Unit
+    private val onAppLongClick: (AppItem, String, List<AppItem>) -> Unit,
+    // [v1.0.4] Thêm cardScale (0.66f = 2/3 trong mục Tìm kiếm) và isGridMode để tránh chồng icon dạng lưới
+    private val cardScale: Float = 1.0f,
+    private val isGridMode: Boolean = false
 ) : RecyclerView.Adapter<AppCardAdapter.AppViewHolder>() {
 
     companion object {
@@ -60,21 +63,36 @@ class AppCardAdapter(
             val ctx = binding.root.context
             val density = ctx.resources.displayMetrics.density
 
-            // Apply configurable card size (Small / Medium / Large)
-            val (widthDp, heightDp) = when (prefs.cardSize) {
+            // [v1.0.4] Tính kích thước thẻ & icon theo tỷ lệ cardScale (2/3 khi hiển thị trong hộp thoại Tìm kiếm)
+            val (baseWidthDp, baseHeightDp) = when (prefs.cardSize) {
                 LauncherPrefs.CARD_SIZE_SMALL -> 148 to 84
                 LauncherPrefs.CARD_SIZE_LARGE -> 208 to 117
                 else -> 176 to 99
             }
+            val widthPx = (baseWidthDp * cardScale * density).toInt()
+            val heightPx = (baseHeightDp * cardScale * density).toInt()
+
             val rootLp = binding.cardRoot.layoutParams
-            rootLp.width = (widthDp * density).toInt()
+            rootLp.width = widthPx
+            if (rootLp is ViewGroup.MarginLayoutParams) {
+                val hMargin = ((if (isGridMode) 6 else 7) * density).toInt()
+                val vMargin = ((if (isGridMode) 8 else 0) * density).toInt()
+                rootLp.setMargins(hMargin, vMargin, hMargin, vMargin)
+            }
             binding.cardRoot.layoutParams = rootLp
 
             val frameLp = binding.cardFrame.layoutParams
-            frameLp.height = (heightDp * density).toInt()
+            frameLp.height = heightPx
             binding.cardFrame.layoutParams = frameLp
 
-            val cornerPx = prefs.cardCornerRadiusDp * density
+            // Scale fallback icon cleanly when cardScale < 1f
+            val iconSizePx = (46 * cardScale * density).toInt().coerceAtLeast((26 * density).toInt())
+            val iconLp = binding.ivIcon.layoutParams
+            iconLp.width = iconSizePx
+            iconLp.height = iconSizePx
+            binding.ivIcon.layoutParams = iconLp
+
+            val cornerPx = prefs.cardCornerRadiusDp * cardScale * density
             binding.cardFrame.outlineProvider = object : ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: Outline) {
                     outline.setRoundRect(0, 0, view.width, view.height, cornerPx)
@@ -84,7 +102,8 @@ class AppCardAdapter(
 
             // App Label & Lock Badge
             binding.tvAppLabel.text = app.label
-            binding.tvAppLabel.visibility = if (prefs.showAppLabels) View.VISIBLE else View.GONE
+            binding.tvAppLabel.textSize = if (isGridMode) 11f else 12f
+            binding.tvAppLabel.visibility = if (prefs.showAppLabels || isGridMode) View.VISIBLE else View.GONE
             binding.ivLockBadge.visibility =
                 if (prefs.isAppLocked(app.packageName)) View.VISIBLE else View.GONE
 
@@ -107,21 +126,42 @@ class AppCardAdapter(
                 binding.fallbackContainer.background = bg
             }
 
-            // Focus border drawable with user-chosen accent color
-            val accentColor = prefs.getAccentColor()
-            val borderDrawable = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = cornerPx
-                setColor(Color.TRANSPARENT)
-                setStroke((3 * density).toInt(), accentColor)
+            // [v1.0.4] Xử lý kiểu khung viền focus: mặc định tắt khung trên màn hình chính (chỉ dùng hiệu ứng lượn sóng + đổ bóng)
+            val focusStyle = prefs.focusBorderStyle
+            if (focusStyle == LauncherPrefs.FOCUS_STYLE_NONE && !isGridMode) {
+                binding.vFocusBorder.visibility = View.GONE
+            } else {
+                val strokeDp = if (focusStyle == LauncherPrefs.FOCUS_STYLE_GLOW) 3f else 2f
+                val borderColor = if (isGridMode && focusStyle == LauncherPrefs.FOCUS_STYLE_NONE) {
+                    0xCCFFFFFF.toInt()
+                } else {
+                    prefs.getAccentColor()
+                }
+                binding.vFocusBorder.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = cornerPx
+                    setColor(Color.TRANSPARENT)
+                    setStroke((strokeDp * density).toInt(), borderColor)
+                }
+                binding.vFocusBorder.visibility = View.INVISIBLE
             }
-            binding.vFocusBorder.background = borderDrawable
 
             WaveFocusHelper.resetRecycledCard(binding.cardRoot)
+            binding.cardFrame.elevation = 2f * density
 
+            // [v1.0.4] Trong lưới Tìm kiếm (isGridMode) chỉ phóng nhẹ 1.07x tại chỗ thay vì lượn sóng ngang để không đè thẻ bên cạnh
             binding.cardRoot.setOnFocusChangeListener { v, hasFocus ->
-                WaveFocusHelper.onCardFocusChanged(v, hasFocus, prefs.waveEffectEnabled)
-                binding.vFocusBorder.visibility = if (hasFocus) View.VISIBLE else View.INVISIBLE
+                if (isGridMode) {
+                    val s = if (hasFocus) 1.07f else 1.0f
+                    v.animate().scaleX(s).scaleY(s).setDuration(130).start()
+                    v.z = if (hasFocus) 10f else 0f
+                } else {
+                    WaveFocusHelper.onCardFocusChanged(v, hasFocus, prefs.waveEffectEnabled)
+                }
+                binding.cardFrame.elevation = (if (hasFocus) 14f else 2f) * density
+                if (focusStyle != LauncherPrefs.FOCUS_STYLE_NONE || isGridMode) {
+                    binding.vFocusBorder.visibility = if (hasFocus) View.VISIBLE else View.INVISIBLE
+                }
                 binding.tvAppLabel.setTextColor(
                     if (hasFocus) Color.WHITE else 0xFFB8C4D6.toInt()
                 )

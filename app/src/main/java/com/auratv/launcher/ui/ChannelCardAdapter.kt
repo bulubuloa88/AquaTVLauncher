@@ -82,19 +82,30 @@ class ChannelCardAdapter(
                 }
             }
 
-            val accentColor = prefs.getAccentColor()
-            binding.vChannelFocusBorder.background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = cornerPx
-                setColor(Color.TRANSPARENT)
-                setStroke((3 * density).toInt(), accentColor)
+            // [v1.0.4] Áp dụng tùy chọn kiểu khung viền focus (mặc định tắt khung, chỉ dùng lượn sóng + elevation đổ bóng)
+            val focusStyle = prefs.focusBorderStyle
+            if (focusStyle == LauncherPrefs.FOCUS_STYLE_NONE) {
+                binding.vChannelFocusBorder.visibility = View.GONE
+            } else {
+                val strokeDp = if (focusStyle == LauncherPrefs.FOCUS_STYLE_GLOW) 3f else 2f
+                binding.vChannelFocusBorder.background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = cornerPx
+                    setColor(Color.TRANSPARENT)
+                    setStroke((strokeDp * density).toInt(), prefs.getAccentColor())
+                }
+                binding.vChannelFocusBorder.visibility = View.INVISIBLE
             }
 
             WaveFocusHelper.resetRecycledCard(binding.channelCardRoot)
+            binding.channelCardFrame.elevation = 2f * density
 
             binding.channelCardRoot.setOnFocusChangeListener { v, hasFocus ->
                 WaveFocusHelper.onCardFocusChanged(v, hasFocus, prefs.waveEffectEnabled)
-                binding.vChannelFocusBorder.visibility = if (hasFocus) View.VISIBLE else View.INVISIBLE
+                binding.channelCardFrame.elevation = (if (hasFocus) 14f else 2f) * density
+                if (focusStyle != LauncherPrefs.FOCUS_STYLE_NONE) {
+                    binding.vChannelFocusBorder.visibility = if (hasFocus) View.VISIBLE else View.INVISIBLE
+                }
                 binding.tvProgramTitle.setTextColor(if (hasFocus) Color.WHITE else 0xFFB8C4D6.toInt())
             }
 

@@ -25,6 +25,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -62,6 +64,9 @@ class MainActivity : AppCompatActivity() {
 
     private var allApps: List<AppItem> = emptyList()
     private var allTvChannels: List<TvChannelRepository.ChannelRowInfo> = emptyList()
+    // [v1.0.4] Lưu trạng thái & cờ thiếu quyền đọc kênh Android TV để hiển thị trong Cài đặt
+    private var tvChannelStatus: String = "Đang kiểm tra kênh..."
+    private var tvChannelPermissionDenied: Boolean = false
     private var currentWeather: WeatherData? = null
     private var settingsPage: String = "root"
 
@@ -194,8 +199,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun reloadTvChannels() {
         lifecycleScope.launch {
-            allTvChannels = tvChannelRepository.loadAllChannels()
+            val res = tvChannelRepository.loadAllChannels()
+            allTvChannels = res.channels
+            tvChannelStatus = res.statusMessage
+            tvChannelPermissionDenied = res.permissionDenied
             refreshCategoryRows()
+            if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "tv_channels") {
+                renderSettingsPage("tv_channels")
+            }
+        }
+    }
+
+    // [v1.0.4] Gọi hộp thoại hệ thống xin quyền đọc kênh TV (READ_TV_LISTINGS / READ_EPG_DATA) và tải lại kênh sau khi cấp
+    private fun requestTvChannelPermission() {
+        val perms = arrayOf(
+            TvChannelRepository.PERM_READ_TV_LISTINGS,
+            TvChannelRepository.PERM_READ_EPG_DATA
+        )
+        ActivityCompat.requestPermissions(this, perms, 2001)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 2001) {
+            reloadTvChannels()
         }
     }
 
@@ -659,10 +690,13 @@ class MainActivity : AppCompatActivity() {
             },
             onAppLongClick = { app, catId, list ->
                 showAppContextMenu(app, catId, list)
-            }
+            },
+            // [v1.0.4] Thu nhỏ thẻ trong hộp thoại Tìm kiếm về 2/3 (0.66f) và xếp lưới 4 cột để không chồng lên nhau
+            cardScale = 0.66f,
+            isGridMode = true
         )
 
-        rvApps.layoutManager = GridLayoutManager(this, 3)
+        rvApps.layoutManager = GridLayoutManager(this, 4)
         rvApps.adapter = gridAdapter
 
         etQuery.addTextChangedListener(object : TextWatcher {
@@ -807,6 +841,21 @@ class MainActivity : AppCompatActivity() {
                             badge = if (prefs.waveEffectEnabled) "BẬT" else "TẮT"
                         ) {
                             prefs.waveEffectEnabled = !prefs.waveEffectEnabled
+                            refreshCategoryRows()
+                            renderSettingsPage("appearance")
+                        },
+                        // [v1.0.4] Thêm tùy chọn bật/tắt/đổi kiểu khung viền focus trong Cài đặt -> Giao diện
+                        SettingEntry(
+                            id = "focus_style",
+                            title = "Khung viền khi chọn thẻ",
+                            subtitle = "Bỏ khung để chỉ dùng hiệu ứng lượn sóng gọn đẹp",
+                            badge = when (prefs.focusBorderStyle) {
+                                LauncherPrefs.FOCUS_STYLE_SUBTLE -> "Viền mỏng"
+                                LauncherPrefs.FOCUS_STYLE_GLOW -> "Viền nổi"
+                                else -> "Tắt khung"
+                            }
+                        ) {
+                            prefs.focusBorderStyle = (prefs.focusBorderStyle + 1) % 3
                             refreshCategoryRows()
                             renderSettingsPage("appearance")
                         },
@@ -1062,7 +1111,7 @@ class MainActivity : AppCompatActivity() {
 
             "tv_channels" -> {
                 binding.tvSettingsTitle.text = "Kênh Android TV"
-                binding.tvSettingsSubtitle.text = "Hiển thị Watch Next & Home Screen Channels"
+                binding.tvSettingsSubtitle.text = tvChannelStatus
                 val entries = mutableListOf<SettingEntry>()
                 entries.add(
                     SettingEntry(
@@ -1076,6 +1125,39 @@ class MainActivity : AppCompatActivity() {
                         renderSettingsPage("tv_channels")
                     }
                 )
+                // [v1.0.4] Thêm nút cấp quyền đọc kênh Android TV + hướng dẫn đặt Launcher mặc định / lệnh ADB nếu ROM khóa
+                entries.add(
+                    SettingEntry(
+                        id = "ch_grant",
+                        title = "Cấp quyền đọc kênh Android TV",
+                        subtitle = "Yêu cầu quyền hệ thống & hướng dẫn mở quyền trên Android TV",
+                        badge = if (tvChannelPermissionDenied) "CẦN CẤP" else "Kiểm tra"
+                    ) {
+                        requestTvChannelPermission()
+                        if (tvChannelPermissionDenied) {
+                            AlertDialog.Builder(this, R.style.Theme_AuraDialog)
+                                .setTitle("Cách cấp quyền Kênh Android TV")
+                                .setMessage(
+                                    "Trên Android TV, Google giới hạn quyền đọc Home Screen Channels cho Launcher hệ thống.\n\n" +
+                                        "Cách 1: Vào Cài đặt -> Hệ thống -> Đặt AquaTV-Launcher làm Launcher mặc định.\n\n" +
+                                        "Cách 2 (nếu TV không hiện hộp thoại cấp quyền): chạy lệnh ADB trên máy tính:\n" +
+                                        "adb shell pm grant com.aquatv.launcher com.android.providers.tv.permission.READ_EPG_DATA"
+                                )
+                                .setPositiveButton("Mở Cài đặt quyền ứng dụng") { _, _ ->
+                                    try {
+                                        startActivity(
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.parse("package:$packageName")
+                                            }
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                .setNegativeButton("Đóng", null)
+                                .show()
+                        }
+                    }
+                )
                 entries.add(
                     SettingEntry(
                         id = "ch_refresh",
@@ -1083,19 +1165,15 @@ class MainActivity : AppCompatActivity() {
                         subtitle = "Cập nhật nội dung mới từ các ứng dụng TV"
                     ) {
                         Toast.makeText(this, "Đang quét kênh Android TV...", Toast.LENGTH_SHORT).show()
-                        lifecycleScope.launch {
-                            allTvChannels = tvChannelRepository.loadAllChannels()
-                            refreshCategoryRows()
-                            renderSettingsPage("tv_channels")
-                        }
+                        reloadTvChannels()
                     }
                 )
                 if (allTvChannels.isEmpty()) {
                     entries.add(
                         SettingEntry(
                             id = "ch_empty",
-                            title = "Chưa phát hiện kênh nào",
-                            subtitle = "Cần chạy trên Android TV và cấp quyền đọc kênh (hoặc cài YouTube/SmartTube/Netflix)"
+                            title = "Trạng thái kênh",
+                            subtitle = tvChannelStatus
                         ) {}
                     )
                 } else {

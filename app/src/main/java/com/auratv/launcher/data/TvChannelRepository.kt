@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.tv.TvContract
 import android.net.Uri
+import android.os.Build
 import android.util.LruCache
 import com.auratv.launcher.model.CategoryRow
 import com.auratv.launcher.model.TvChannelProgram
@@ -16,9 +18,14 @@ import java.net.URL
 class TvChannelRepository(private val context: Context) {
 
     companion object {
-        private val URI_CHANNELS = Uri.parse("content://android.media.tv/channel")
-        private val URI_PREVIEW_PROGRAMS = Uri.parse("content://android.media.tv/preview_program")
+        // [v1.0.4] Dùng trực tiếp TvContract.Channels.CONTENT_URI chuẩn của Android TV
+        private val URI_CHANNELS = TvContract.Channels.CONTENT_URI
         private val URI_WATCH_NEXT = Uri.parse("content://android.media.tv/watch_next_program")
+        private val URI_PREVIEW_PROGRAMS = Uri.parse("content://android.media.tv/preview_program")
+
+        // [v1.0.4] Khai báo tên 2 quyền đọc kênh TV để yêu cầu runtime permission & kiểm tra trạng thái
+        const val PERM_READ_TV_LISTINGS = "android.permission.READ_TV_LISTINGS"
+        const val PERM_READ_EPG_DATA = "com.android.providers.tv.permission.READ_EPG_DATA"
     }
 
     private val posterCache = object : LruCache<String, Bitmap>(48) {}
@@ -29,11 +36,23 @@ class TvChannelRepository(private val context: Context) {
         val programs: List<TvChannelProgram>
     )
 
-    suspend fun loadAllChannels(): List<ChannelRowInfo> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<ChannelRowInfo>()
+    // [v1.0.4] Thêm ChannelLoadResult để trả về cả thông báo trạng thái & cờ thiếu quyền (hiển thị trong Cài đặt)
+    data class ChannelLoadResult(
+        val channels: List<ChannelRowInfo>,
+        val statusMessage: String,
+        val permissionDenied: Boolean = false
+    )
 
-        // 1. Watch Next ("Xem tiếp")
-        val watchNext = queryWatchNext()
+    suspend fun loadAllChannels(): ChannelLoadResult = withContext(Dispatchers.IO) {
+        val result = mutableListOf<ChannelRowInfo>()
+        var permissionDenied = false
+        var lastError: String? = null
+
+        // 1. Watch Next ("Xem tiếp") — always pass null selection/sortOrder for TvProvider compatibility
+        val watchNext = queryWatchNext { err, denied ->
+            if (denied) permissionDenied = true
+            if (err != null) lastError = err
+        }
         if (watchNext.isNotEmpty()) {
             result.add(
                 ChannelRowInfo(
@@ -44,24 +63,29 @@ class TvChannelRepository(private val context: Context) {
             )
         }
 
-        // 2. Preview Channels from Android TV apps (YouTube, Netflix, SmartTube, Plex, FPT Play...)
+        // [v1.0.4] Sửa lỗi truy vấn TvProvider: truyền selection = null, sortOrder = null (bản cũ truyền "type = ?" bị TvProvider chặn)
+        // Sau khi đọc cursor mới lọc type == "TYPE_PREVIEW" bằng Kotlin
         try {
-            val projection = arrayOf("_id", "display_name", "package_name", "type", "browsable")
-            context.contentResolver.query(
+            val cursor = context.contentResolver.query(
                 URI_CHANNELS,
-                projection,
-                "type = ?",
-                arrayOf("TYPE_PREVIEW"),
-                "_id ASC"
-            )?.use { cursor ->
-                val idxId = cursor.getColumnIndex("_id")
-                val idxName = cursor.getColumnIndex("display_name")
-                val idxPkg = cursor.getColumnIndex("package_name")
+                null,
+                null,
+                null,
+                null
+            )
+            cursor?.use { c ->
+                val idxId = c.getColumnIndex("_id")
+                val idxName = c.getColumnIndex("display_name")
+                val idxPkg = c.getColumnIndex("package_name")
+                val idxType = c.getColumnIndex("type")
 
-                while (cursor.moveToNext()) {
-                    val channelId = if (idxId >= 0) cursor.getLong(idxId) else continue
-                    val rawName = if (idxName >= 0) cursor.getString(idxName)?.trim() ?: "" else ""
-                    val pkg = if (idxPkg >= 0) cursor.getString(idxPkg) ?: "" else ""
+                while (c.moveToNext()) {
+                    val type = if (idxType >= 0) c.getString(idxType) ?: "" else ""
+                    if (type.isNotEmpty() && type != "TYPE_PREVIEW") continue
+
+                    val channelId = if (idxId >= 0) c.getLong(idxId) else continue
+                    val rawName = if (idxName >= 0) c.getString(idxName)?.trim() ?: "" else ""
+                    val pkg = if (idxPkg >= 0) c.getString(idxPkg) ?: "" else ""
 
                     val programs = queryPreviewPrograms(channelId, pkg)
                     if (programs.isEmpty()) continue
@@ -84,12 +108,25 @@ class TvChannelRepository(private val context: Context) {
                     )
                 }
             }
-        } catch (_: SecurityException) {
-            // Device doesn't grant READ_EPG_DATA or isn't Android TV
-        } catch (_: Exception) {
+        } catch (se: SecurityException) {
+            permissionDenied = true
+            lastError = se.message
+        } catch (e: Exception) {
+            lastError = e.message
         }
 
-        result
+        val status = when {
+            result.isNotEmpty() -> "Tìm thấy ${result.size} kênh"
+            permissionDenied -> "Chưa có quyền đọc kênh TV (cần đặt làm Launcher mặc định hoặc cấp quyền qua ADB)"
+            lastError != null -> "Không đọc được kênh: $lastError"
+            else -> "Thiết bị chưa có nội dung kênh nào từ các app TV"
+        }
+
+        ChannelLoadResult(
+            channels = result,
+            statusMessage = status,
+            permissionDenied = permissionDenied
+        )
     }
 
     fun toVisibleCategoryRows(channels: List<ChannelRowInfo>, prefs: LauncherPrefs): List<CategoryRow> {
@@ -106,29 +143,28 @@ class TvChannelRepository(private val context: Context) {
             }
     }
 
-    private fun queryWatchNext(): List<TvChannelProgram> {
+    private fun queryWatchNext(onError: (String?, Boolean) -> Unit): List<TvChannelProgram> {
         val list = mutableListOf<TvChannelProgram>()
         try {
-            val projection = arrayOf(
-                "_id", "package_name", "title", "short_description", "poster_art_uri", "intent_uri"
-            )
             context.contentResolver.query(
                 URI_WATCH_NEXT,
-                projection,
                 null,
                 null,
-                "_id DESC"
+                null,
+                null
             )?.use { cursor ->
                 val idxId = cursor.getColumnIndex("_id")
                 val idxPkg = cursor.getColumnIndex("package_name")
                 val idxTitle = cursor.getColumnIndex("title")
                 val idxDesc = cursor.getColumnIndex("short_description")
                 val idxPoster = cursor.getColumnIndex("poster_art_uri")
+                val idxThumb = cursor.getColumnIndex("thumbnail_uri")
                 val idxIntent = cursor.getColumnIndex("intent_uri")
 
                 while (cursor.moveToNext() && list.size < 25) {
                     val title = if (idxTitle >= 0) cursor.getString(idxTitle)?.trim() ?: "" else ""
-                    val poster = if (idxPoster >= 0) cursor.getString(idxPoster) else null
+                    val poster = (if (idxPoster >= 0) cursor.getString(idxPoster) else null)
+                        ?: (if (idxThumb >= 0) cursor.getString(idxThumb) else null)
                     if (title.isEmpty() && poster.isNullOrEmpty()) continue
 
                     list.add(
@@ -144,7 +180,10 @@ class TvChannelRepository(private val context: Context) {
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (se: SecurityException) {
+            onError(se.message, true)
+        } catch (e: Exception) {
+            onError(e.message, false)
         }
         return list
     }
@@ -152,26 +191,30 @@ class TvChannelRepository(private val context: Context) {
     private fun queryPreviewPrograms(channelId: Long, fallbackPkg: String): List<TvChannelProgram> {
         val list = mutableListOf<TvChannelProgram>()
         try {
-            val projection = arrayOf(
-                "_id", "package_name", "title", "short_description", "poster_art_uri", "intent_uri"
-            )
+            // [v1.0.4] Sửa lỗi truy vấn chương trình kênh: dùng query parameter ?channel=<id> thay vì SQL selection "channel_id = ?"
+            val uri = URI_PREVIEW_PROGRAMS.buildUpon()
+                .appendQueryParameter("channel", channelId.toString())
+                .build()
+
             context.contentResolver.query(
-                URI_PREVIEW_PROGRAMS,
-                projection,
-                "channel_id = ?",
-                arrayOf(channelId.toString()),
-                "weight DESC, _id ASC"
+                uri,
+                null,
+                null,
+                null,
+                null
             )?.use { cursor ->
                 val idxId = cursor.getColumnIndex("_id")
                 val idxPkg = cursor.getColumnIndex("package_name")
                 val idxTitle = cursor.getColumnIndex("title")
                 val idxDesc = cursor.getColumnIndex("short_description")
                 val idxPoster = cursor.getColumnIndex("poster_art_uri")
+                val idxThumb = cursor.getColumnIndex("thumbnail_uri")
                 val idxIntent = cursor.getColumnIndex("intent_uri")
 
                 while (cursor.moveToNext() && list.size < 25) {
                     val title = if (idxTitle >= 0) cursor.getString(idxTitle)?.trim() ?: "" else ""
-                    val poster = if (idxPoster >= 0) cursor.getString(idxPoster) else null
+                    val poster = (if (idxPoster >= 0) cursor.getString(idxPoster) else null)
+                        ?: (if (idxThumb >= 0) cursor.getString(idxThumb) else null)
                     if (title.isEmpty() && poster.isNullOrEmpty()) continue
 
                     val pkg = (if (idxPkg >= 0) cursor.getString(idxPkg) else null).orEmpty()

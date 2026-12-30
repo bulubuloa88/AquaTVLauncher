@@ -20,6 +20,11 @@ class LauncherPrefs(context: Context) {
         const val CARD_SIZE_MEDIUM = 1
         const val CARD_SIZE_LARGE = 2
 
+        // [v1.0.4] Thêm 3 kiểu khung viền focus: 0 = Tắt khung (mặc định, chỉ lượn sóng), 1 = Viền mỏng 2dp, 2 = Viền nổi 3dp
+        const val FOCUS_STYLE_NONE = 0
+        const val FOCUS_STYLE_SUBTLE = 1
+        const val FOCUS_STYLE_GLOW = 2
+
         val ACCENT_COLORS = listOf(
             "Trắng tinh khiết" to 0xFFFFFFFF.toInt(),
             "Xanh băng (Ice Blue)" to 0xFF38BDF8.toInt(),
@@ -202,6 +207,11 @@ class LauncherPrefs(context: Context) {
     var waveEffectEnabled: Boolean
         get() = prefs.getBoolean("wave_effect_enabled", true)
         set(value) = prefs.edit().putBoolean("wave_effect_enabled", value).apply()
+
+    // [v1.0.4] Lưu tùy chọn kiểu khung viền focus (mặc định tắt khung để tránh chồng lên icon)
+    var focusBorderStyle: Int
+        get() = prefs.getInt("focus_border_style", FOCUS_STYLE_NONE)
+        set(value) = prefs.edit().putInt("focus_border_style", value.coerceIn(0, 2)).apply()
 
     fun isTvChannelVisible(channelKey: String): Boolean =
         prefs.getBoolean("tv_ch_vis_$channelKey", true)

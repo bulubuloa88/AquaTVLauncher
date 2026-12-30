@@ -11,14 +11,14 @@
     android:focusable="true"
     android:orientation="vertical">
 
+    <!-- [v1.0.4] Đã bỏ android:padding="2.5dp" để viền focus khít sát mép poster kênh -->
     <FrameLayout
         android:id="@+id/channelCardFrame"
         android:layout_width="match_parent"
         android:layout_height="126dp"
         android:background="#FF141C2B"
         android:clipChildren="true"
-        android:clipToOutline="true"
-        android:padding="2.5dp">
+        android:clipToOutline="true">
 
         <ImageView
             android:id="@+id/ivPoster"
