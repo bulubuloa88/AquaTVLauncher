@@ -2,7 +2,7 @@ package com.auratv.launcher.ui
 
 import android.graphics.Color
 import android.graphics.Outline
-import android.graphics.drawable.GradientDrawable
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -17,11 +17,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class ChannelCardAdapter(
+    private val channelKey: String,
+    private val channelTitle: String,
     private val programs: List<TvChannelProgram>,
     private val channelRepository: TvChannelRepository,
     private val prefs: LauncherPrefs,
     private val scope: CoroutineScope,
-    private val onProgramClick: (TvChannelProgram) -> Unit
+    private val onProgramClick: (TvChannelProgram) -> Unit,
+    // [v1.0.5] Thêm sự kiện giữ OK trên thẻ kênh để di chuyển vị trí hoặc ẩn hàng Home Screen Channel
+    private val onChannelLongClick: (String, String) -> Unit
 ) : RecyclerView.Adapter<ChannelCardAdapter.ChannelViewHolder>() {
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ChannelViewHolder {
@@ -82,20 +86,13 @@ class ChannelCardAdapter(
                 }
             }
 
-            // [v1.0.4] Áp dụng tùy chọn kiểu khung viền focus (mặc định tắt khung, chỉ dùng lượn sóng + elevation đổ bóng)
-            val focusStyle = prefs.focusBorderStyle
-            if (focusStyle == LauncherPrefs.FOCUS_STYLE_NONE) {
-                binding.vChannelFocusBorder.visibility = View.GONE
-            } else {
-                val strokeDp = if (focusStyle == LauncherPrefs.FOCUS_STYLE_GLOW) 3f else 2f
-                binding.vChannelFocusBorder.background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = cornerPx
-                    setColor(Color.TRANSPARENT)
-                    setStroke((strokeDp * density).toInt(), prefs.getAccentColor())
-                }
-                binding.vChannelFocusBorder.visibility = View.INVISIBLE
-            }
+            // [v1.0.5] Cấu hình hiệu ứng viền động FocusBorderView quanh thẻ Home Screen Channel
+            binding.vChannelFocusBorder.configure(
+                style = prefs.focusBorderStyle,
+                accentColor = prefs.getAccentColor(),
+                cornerRadiusPx = cornerPx
+            )
+            binding.vChannelFocusBorder.setFocusedState(binding.channelCardRoot.hasFocus())
 
             WaveFocusHelper.resetRecycledCard(binding.channelCardRoot)
             binding.channelCardFrame.elevation = 2f * density
@@ -103,14 +100,26 @@ class ChannelCardAdapter(
             binding.channelCardRoot.setOnFocusChangeListener { v, hasFocus ->
                 WaveFocusHelper.onCardFocusChanged(v, hasFocus, prefs.waveEffectEnabled)
                 binding.channelCardFrame.elevation = (if (hasFocus) 14f else 2f) * density
-                if (focusStyle != LauncherPrefs.FOCUS_STYLE_NONE) {
-                    binding.vChannelFocusBorder.visibility = if (hasFocus) View.VISIBLE else View.INVISIBLE
-                }
+                binding.vChannelFocusBorder.setFocusedState(hasFocus)
                 binding.tvProgramTitle.setTextColor(if (hasFocus) Color.WHITE else 0xFFB8C4D6.toInt())
             }
 
             binding.channelCardRoot.setOnClickListener {
                 onProgramClick(program)
+            }
+
+            // [v1.0.5] Giữ OK hoặc bấm Menu trên thẻ kênh để mở menu di chuyển lên/xuống hoặc ẩn kênh
+            binding.channelCardRoot.setOnLongClickListener {
+                onChannelLongClick(channelKey, channelTitle)
+                true
+            }
+            binding.channelCardRoot.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
+                    onChannelLongClick(channelKey, channelTitle)
+                    true
+                } else {
+                    false
+                }
             }
         }
     }

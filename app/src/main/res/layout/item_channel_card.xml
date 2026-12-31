@@ -27,7 +27,8 @@
             android:contentDescription="Channel Poster"
             android:scaleType="centerCrop" />
 
-        <View
+        <!-- [v1.0.5] Thay View thường bằng FocusBorderView vẽ hiệu ứng viền động quanh thẻ Home Screen Channel -->
+        <com.auratv.launcher.ui.FocusBorderView
             android:id="@+id/vChannelFocusBorder"
             android:layout_width="match_parent"
             android:layout_height="match_parent"

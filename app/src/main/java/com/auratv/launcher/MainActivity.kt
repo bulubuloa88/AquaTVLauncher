@@ -18,6 +18,7 @@ import android.text.TextWatcher
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
@@ -69,6 +70,8 @@ class MainActivity : AppCompatActivity() {
     private var tvChannelPermissionDenied: Boolean = false
     private var currentWeather: WeatherData? = null
     private var settingsPage: String = "root"
+    // [v1.0.5] Cờ theo dõi trạng thái đang giữ ứng dụng để di chuyển vị trí
+    private var isReorderingApps: Boolean = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
@@ -118,6 +121,10 @@ class MainActivity : AppCompatActivity() {
 
         reloadApps()
         reloadTvChannels()
+        // [v1.0.5] Cập nhật lại trạng thái Hỗ trợ tiếp cận (ĐÃ BẬT/CHƯA BẬT) ngay khi quay lại từ Cài đặt Android
+        if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "system") {
+            renderSettingsPage("system")
+        }
         registerPackageListener()
     }
 
@@ -131,6 +138,10 @@ class MainActivity : AppCompatActivity() {
             handler.post(weatherRefreshRunnable)
         }
         reloadTvChannels()
+        // [v1.0.5] Cập nhật lại trạng thái Hỗ trợ tiếp cận (ĐÃ BẬT/CHƯA BẬT) ngay khi quay lại từ Cài đặt Android
+        if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "system") {
+            renderSettingsPage("system")
+        }
     }
 
     override fun onPause() {
@@ -165,7 +176,11 @@ class MainActivity : AppCompatActivity() {
             scope = lifecycleScope,
             onAppClick = { launchApp(it) },
             onAppLongClick = { app, catId, rowApps -> showAppContextMenu(app, catId, rowApps) },
-            onProgramClick = { launchChannelProgram(it) }
+            onProgramClick = { launchChannelProgram(it) },
+            // [v1.0.5] Giữ OK trên thẻ kênh để di chuyển vị trí kênh; và xử lý di chuyển ứng dụng liên tục
+            onChannelLongClick = { key, title -> showChannelContextMenu(key, title) },
+            onReorderMove = { catId, newApps -> saveReorderedRow(catId, newApps) },
+            onReorderFinish = { finishReorderMode() }
         )
         binding.rvCategories.layoutManager = LinearLayoutManager(this)
         binding.rvCategories.adapter = categoryAdapter
@@ -174,6 +189,32 @@ class MainActivity : AppCompatActivity() {
         settingsAdapter = SettingsAdapter()
         binding.rvSettings.layoutManager = LinearLayoutManager(this)
         binding.rvSettings.adapter = settingsAdapter
+    }
+
+    // [v1.0.5] Bắt đầu chế độ Giữ & Di chuyển ứng dụng liên tục bằng phím ◄ ►
+    private fun startReorderMode(categoryId: String, packageName: String) {
+        isReorderingApps = true
+        binding.tvReorderBanner.visibility = View.VISIBLE
+        categoryAdapter.setReorderingState(categoryId, packageName)
+    }
+
+    // [v1.0.5] Lưu thứ tự ứng dụng ngay mỗi khi người dùng bấm ◄ hoặc ►
+    private fun saveReorderedRow(categoryId: String, newApps: List<AppItem>) {
+        val pkgs = newApps.map { it.packageName }
+        when (categoryId) {
+            LauncherPrefs.CAT_FAVORITES -> prefs.setFavorites(pkgs)
+            else -> prefs.setRowOrder(categoryId, pkgs)
+        }
+    }
+
+    // [v1.0.5] Thoát chế độ sắp xếp và thông báo đã lưu
+    private fun finishReorderMode() {
+        if (!isReorderingApps) return
+        isReorderingApps = false
+        binding.tvReorderBanner.visibility = View.GONE
+        categoryAdapter.setReorderingState(null, null)
+        refreshCategoryRows()
+        Toast.makeText(this, "Đã lưu vị trí mới", Toast.LENGTH_SHORT).show()
     }
 
     private fun setupTopBar() {
@@ -227,6 +268,10 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 2001) {
             reloadTvChannels()
+        // [v1.0.5] Cập nhật lại trạng thái Hỗ trợ tiếp cận (ĐÃ BẬT/CHƯA BẬT) ngay khi quay lại từ Cài đặt Android
+        if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "system") {
+            renderSettingsPage("system")
+        }
         }
     }
 
@@ -325,15 +370,42 @@ class MainActivity : AppCompatActivity() {
         val dateStr = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(now)
         binding.tvDate.text = "$dayOfWeek, $dateStr"
 
-        val connected = isNetworkConnected()
-        binding.ivWifiStatus.alpha = if (connected) 0.9f else 0.28f
+        // [v1.0.5] Tự động đổi sang biểu tượng LAN (ic_ethernet) khi kết nối mạng dây thay vì Wi-Fi
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val network = cm?.activeNetwork
+        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+        when {
+            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> {
+                binding.ivWifiStatus.setImageResource(R.drawable.ic_ethernet)
+                binding.ivWifiStatus.alpha = 0.95f
+            }
+            caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> {
+                binding.ivWifiStatus.setImageResource(R.drawable.ic_wifi)
+                binding.ivWifiStatus.alpha = 0.95f
+            }
+            caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> {
+                binding.ivWifiStatus.setImageResource(R.drawable.ic_wifi)
+                binding.ivWifiStatus.alpha = 0.95f
+            }
+            else -> {
+                binding.ivWifiStatus.setImageResource(R.drawable.ic_wifi)
+                binding.ivWifiStatus.alpha = 0.28f
+            }
+        }
     }
 
-    private fun isNetworkConnected(): Boolean {
-        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    // [v1.0.5] Kiểm tra xem dịch vụ Hỗ trợ tiếp cận (Accessibility) của AquaTV-Launcher đã được bật chưa
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        return try {
+            val enabled = Settings.Secure.getString(
+                contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            enabled.contains("$packageName/com.auratv.launcher.service.AquaAccessibilityService") ||
+                enabled.contains("$packageName/.service.AquaAccessibilityService")
+        } catch (_: Exception) {
+            false
+        }
     }
 
     // =========================================================================
@@ -579,13 +651,9 @@ class MainActivity : AppCompatActivity() {
                 refreshCategoryRows()
             }
         )
-        items.add("Di chuyển sang trái" to {
-            appRepository.moveAppInRow(categoryId, rowApps, app.packageName, -1)
-            refreshCategoryRows()
-        })
-        items.add("Di chuyển sang phải" to {
-            appRepository.moveAppInRow(categoryId, rowApps, app.packageName, 1)
-            refreshCategoryRows()
+        // [v1.0.5] Thay 2 nút di chuyển từng bước bằng chế độ Giữ & Di chuyển trực tiếp bằng phím ◄ ►
+        items.add("Sắp xếp vị trí (Giữ & Di chuyển ◄ ►)" to {
+            startReorderMode(categoryId, app.packageName)
         })
 
         if (customCats.isNotEmpty()) {
@@ -681,7 +749,7 @@ class MainActivity : AppCompatActivity() {
 
         val gridAdapter = AppCardAdapter(
             categoryId = "all_search",
-            apps = allApps,
+            initialApps = allApps,
             appRepository = appRepository,
             prefs = prefs,
             onAppClick = {
@@ -725,8 +793,39 @@ class MainActivity : AppCompatActivity() {
     // Projectivy-Style Side Settings Drawer
     // =========================================================================
 
+    // [v1.0.5] Menu di chuyển vị trí lên/xuống hoặc ẩn/hiện một hàng Android TV Home Screen Channel
+    private fun showChannelContextMenu(channelKey: String, channelTitle: String) {
+        val isVisible = prefs.isTvChannelVisible(channelKey)
+        val options = arrayOf(
+            "Đưa kênh lên trên ↑",
+            "Đưa kênh xuống dưới ↓",
+            "Đưa lên đầu danh sách kênh",
+            if (isVisible) "Ẩn kênh này" else "Hiện kênh này"
+        )
+        AlertDialog.Builder(this, R.style.Theme_AuraDialog)
+            .setTitle(channelTitle)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> tvChannelRepository.moveChannel(allTvChannels, prefs, channelKey, -1)
+                    1 -> tvChannelRepository.moveChannel(allTvChannels, prefs, channelKey, 1)
+                    2 -> tvChannelRepository.moveChannelToTop(allTvChannels, prefs, channelKey)
+                    3 -> prefs.setTvChannelVisible(channelKey, !isVisible)
+                }
+                refreshCategoryRows()
+                if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "tv_channels") {
+                    renderSettingsPage("tv_channels")
+                }
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
+    }
+
     private fun openSettingsDrawer(page: String) {
+        if (isReorderingApps) finishReorderMode()
         settingsPage = page
+        // [v1.0.5] Khóa focus màn hình chính và chỉ cho phép focus bên trong bảng Cài đặt
+        binding.mainContent.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        binding.settingsOverlay.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         binding.settingsOverlay.visibility = View.VISIBLE
         renderSettingsPage(page)
         binding.rvSettings.post {
@@ -735,8 +834,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeSettingsDrawer() {
+        // [v1.0.5] Khóa focus bảng Cài đặt khi ẩn và trả quyền focus về màn hình chính
+        binding.settingsOverlay.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         binding.settingsOverlay.visibility = View.GONE
-        binding.rvCategories.requestFocus()
+        binding.mainContent.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        binding.rvCategories.post {
+            binding.rvCategories.requestFocus()
+        }
     }
 
     private fun renderSettingsPage(page: String) {
@@ -844,18 +948,19 @@ class MainActivity : AppCompatActivity() {
                             refreshCategoryRows()
                             renderSettingsPage("appearance")
                         },
-                        // [v1.0.4] Thêm tùy chọn bật/tắt/đổi kiểu khung viền focus trong Cài đặt -> Giao diện
+                        // [v1.0.5] Cập nhật 4 kiểu hiệu ứng viền quanh thẻ ứng dụng & thẻ Home Screen Channels
                         SettingEntry(
                             id = "focus_style",
-                            title = "Khung viền khi chọn thẻ",
-                            subtitle = "Bỏ khung để chỉ dùng hiệu ứng lượn sóng gọn đẹp",
+                            title = "Hiệu ứng viền quanh thẻ",
+                            subtitle = "Áp dụng cho cả thẻ Ứng dụng và thẻ Home Screen Channels",
                             badge = when (prefs.focusBorderStyle) {
                                 LauncherPrefs.FOCUS_STYLE_SUBTLE -> "Viền mỏng"
-                                LauncherPrefs.FOCUS_STYLE_GLOW -> "Viền nổi"
-                                else -> "Tắt khung"
+                                LauncherPrefs.FOCUS_STYLE_PULSE -> "Phát sáng"
+                                LauncherPrefs.FOCUS_STYLE_AURORA -> "Cầu vồng RGB"
+                                else -> "Tắt viền"
                             }
                         ) {
-                            prefs.focusBorderStyle = (prefs.focusBorderStyle + 1) % 3
+                            prefs.focusBorderStyle = (prefs.focusBorderStyle + 1) % 4
                             refreshCategoryRows()
                             renderSettingsPage("appearance")
                         },
@@ -1166,6 +1271,10 @@ class MainActivity : AppCompatActivity() {
                     ) {
                         Toast.makeText(this, "Đang quét kênh Android TV...", Toast.LENGTH_SHORT).show()
                         reloadTvChannels()
+        // [v1.0.5] Cập nhật lại trạng thái Hỗ trợ tiếp cận (ĐÃ BẬT/CHƯA BẬT) ngay khi quay lại từ Cài đặt Android
+        if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "system") {
+            renderSettingsPage("system")
+        }
                     }
                 )
                 if (allTvChannels.isEmpty()) {
@@ -1177,18 +1286,18 @@ class MainActivity : AppCompatActivity() {
                         ) {}
                     )
                 } else {
-                    for (ch in allTvChannels) {
+                    // [v1.0.5] Hiển thị danh sách kênh theo đúng thứ tự người dùng đã sắp xếp; nhấn vào để di chuyển lên/xuống hoặc ẩn/hiện
+                    val sortedChannels = tvChannelRepository.sortChannelsByPrefs(allTvChannels, prefs)
+                    for ((index, ch) in sortedChannels.withIndex()) {
                         val vis = prefs.isTvChannelVisible(ch.key)
                         entries.add(
                             SettingEntry(
                                 id = "ch_item_${ch.key}",
-                                title = ch.title,
-                                subtitle = "${ch.programs.size} mục nội dung",
+                                title = "#${index + 1}  ${ch.title}",
+                                subtitle = "${ch.programs.size} mục  •  Nhấn để đổi vị trí hoặc ẩn/hiện",
                                 badge = if (vis) "HIỆN" else "ẨN"
                             ) {
-                                prefs.setTvChannelVisible(ch.key, !vis)
-                                refreshCategoryRows()
-                                renderSettingsPage("tv_channels")
+                                showChannelContextMenu(ch.key, ch.title)
                             }
                         )
                     }
@@ -1259,9 +1368,36 @@ class MainActivity : AppCompatActivity() {
 
             "system" -> {
                 binding.tvSettingsTitle.text = "Hệ thống"
-                binding.tvSettingsSubtitle.text = "Lối tắt cài đặt Android TV"
+                binding.tvSettingsSubtitle.text = "Lối tắt cài đặt Android TV & Hỗ trợ tiếp cận"
+                val accEnabled = isAccessibilityServiceEnabled()
                 settingsAdapter.submitList(
                     listOf(
+                        // [v1.0.5] Bật Hỗ trợ tiếp cận (Accessibility) để bắt nút Home và chặn quay về launcher gốc
+                        SettingEntry(
+                            id = "accessibility_service",
+                            title = "Bật Hỗ trợ tiếp cận (Accessibility)",
+                            subtitle = "Bật dịch vụ AquaTV-Launcher để không bị văng về launcher gốc",
+                            badge = if (accEnabled) "ĐÃ BẬT" else "CHƯA BẬT"
+                        ) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            } catch (_: Exception) {
+                                try {
+                                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                                } catch (_: Exception) {
+                                }
+                            }
+                        },
+                        // [v1.0.5] Công tắc bật/tắt ghi đè nút Home khi dịch vụ Hỗ trợ tiếp cận đang chạy
+                        SettingEntry(
+                            id = "override_launcher",
+                            title = "Ghi đè Launcher gốc (Bắt nút Home)",
+                            subtitle = "Tự quay lại AquaTV-Launcher khi bấm Home trên remote",
+                            badge = if (prefs.overrideDefaultLauncher) "BẬT" else "TẮT"
+                        ) {
+                            prefs.overrideDefaultLauncher = !prefs.overrideDefaultLauncher
+                            renderSettingsPage("system")
+                        },
                         SettingEntry(
                             id = "default_home",
                             title = "Đặt AquaTV-Launcher làm Launcher mặc định",
@@ -1566,6 +1702,10 @@ class MainActivity : AppCompatActivity() {
                 refreshCategoryRows()
                 refreshWeather(true)
                 reloadTvChannels()
+        // [v1.0.5] Cập nhật lại trạng thái Hỗ trợ tiếp cận (ĐÃ BẬT/CHƯA BẬT) ngay khi quay lại từ Cài đặt Android
+        if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "system") {
+            renderSettingsPage("system")
+        }
                 closeSettingsDrawer()
                 Toast.makeText(this, "Đã đặt lại AquaTV-Launcher", Toast.LENGTH_SHORT).show()
             }
@@ -1579,6 +1719,11 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        // [v1.0.5] Nếu đang ở chế độ Giữ & Di chuyển ứng dụng, nhấn Back sẽ lưu và thoát chế độ sắp xếp
+        if (isReorderingApps) {
+            finishReorderMode()
+            return
+        }
         if (binding.settingsOverlay.visibility == View.VISIBLE) {
             if (settingsPage != "root") {
                 renderSettingsPage("root")

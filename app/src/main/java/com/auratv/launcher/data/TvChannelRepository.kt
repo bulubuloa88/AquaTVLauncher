@@ -129,9 +129,45 @@ class TvChannelRepository(private val context: Context) {
         )
     }
 
+    // [v1.0.5] Sắp xếp danh sách kênh Android TV theo thứ tự người dùng đã tùy chỉnh
+    fun sortChannelsByPrefs(channels: List<ChannelRowInfo>, prefs: LauncherPrefs): List<ChannelRowInfo> {
+        val savedOrder = prefs.getTvChannelOrder()
+        if (savedOrder.isEmpty()) return channels
+        val orderMap = savedOrder.withIndex().associate { it.value to it.index }
+        return channels.sortedWith(
+            compareBy<ChannelRowInfo> { orderMap[it.key] ?: Int.MAX_VALUE }
+        )
+    }
+
+    // [v1.0.5] Di chuyển vị trí một Home Screen Channel lên/xuống và lưu lại
+    fun moveChannel(
+        channels: List<ChannelRowInfo>,
+        prefs: LauncherPrefs,
+        channelKey: String,
+        delta: Int
+    ) {
+        val sorted = sortChannelsByPrefs(channels, prefs).map { it.key }.toMutableList()
+        val idx = sorted.indexOf(channelKey)
+        if (idx == -1) return
+        val newIdx = (idx + delta).coerceIn(0, sorted.lastIndex)
+        if (idx == newIdx) return
+        val item = sorted.removeAt(idx)
+        sorted.add(newIdx, item)
+        prefs.setTvChannelOrder(sorted)
+    }
+
+    // [v1.0.5] Đưa một Home Screen Channel lên vị trí đầu tiên
+    fun moveChannelToTop(channels: List<ChannelRowInfo>, prefs: LauncherPrefs, channelKey: String) {
+        val sorted = sortChannelsByPrefs(channels, prefs).map { it.key }.toMutableList()
+        if (sorted.remove(channelKey)) {
+            sorted.add(0, channelKey)
+            prefs.setTvChannelOrder(sorted)
+        }
+    }
+
     fun toVisibleCategoryRows(channels: List<ChannelRowInfo>, prefs: LauncherPrefs): List<CategoryRow> {
         if (!prefs.showTvChannels) return emptyList()
-        return channels
+        return sortChannelsByPrefs(channels, prefs)
             .filter { prefs.isTvChannelVisible(it.key) && it.programs.isNotEmpty() }
             .map { ch ->
                 CategoryRow(

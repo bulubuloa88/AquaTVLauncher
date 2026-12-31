@@ -20,10 +20,12 @@ class LauncherPrefs(context: Context) {
         const val CARD_SIZE_MEDIUM = 1
         const val CARD_SIZE_LARGE = 2
 
-        // [v1.0.4] Thêm 3 kiểu khung viền focus: 0 = Tắt khung (mặc định, chỉ lượn sóng), 1 = Viền mỏng 2dp, 2 = Viền nổi 3dp
+        // [v1.0.5] Mở rộng 4 kiểu hiệu ứng viền quanh thẻ ứng dụng & thẻ kênh TV:
+        // 0 = Tắt khung, 1 = Viền tĩnh mỏng, 2 = Viền phát sáng động (Pulse Glow), 3 = Viền cầu vồng xoay (RGB Aurora)
         const val FOCUS_STYLE_NONE = 0
         const val FOCUS_STYLE_SUBTLE = 1
-        const val FOCUS_STYLE_GLOW = 2
+        const val FOCUS_STYLE_PULSE = 2
+        const val FOCUS_STYLE_AURORA = 3
 
         val ACCENT_COLORS = listOf(
             "Trắng tinh khiết" to 0xFFFFFFFF.toInt(),
@@ -208,10 +210,19 @@ class LauncherPrefs(context: Context) {
         get() = prefs.getBoolean("wave_effect_enabled", true)
         set(value) = prefs.edit().putBoolean("wave_effect_enabled", value).apply()
 
-    // [v1.0.4] Lưu tùy chọn kiểu khung viền focus (mặc định tắt khung để tránh chồng lên icon)
+    // [v1.0.5] Lưu thứ tự sắp xếp các hàng Android TV Home Screen Channels
+    fun getTvChannelOrder(): MutableList<String> = getStringList("tv_channel_order")
+    fun setTvChannelOrder(keys: List<String>) = saveStringList("tv_channel_order", keys)
+
+    // [v1.0.5] Tùy chọn ghi đè Launcher gốc thông qua Hỗ trợ tiếp cận (Accessibility)
+    var overrideDefaultLauncher: Boolean
+        get() = prefs.getBoolean("override_default_launcher", true)
+        set(value) = prefs.edit().putBoolean("override_default_launcher", value).apply()
+
+    // [v1.0.5] Lưu kiểu hiệu ứng viền quanh thẻ (mặc định = Viền phát sáng động Pulse Glow)
     var focusBorderStyle: Int
-        get() = prefs.getInt("focus_border_style", FOCUS_STYLE_NONE)
-        set(value) = prefs.edit().putInt("focus_border_style", value.coerceIn(0, 2)).apply()
+        get() = prefs.getInt("focus_border_style", FOCUS_STYLE_PULSE)
+        set(value) = prefs.edit().putInt("focus_border_style", value.coerceIn(0, 3)).apply()
 
     fun isTvChannelVisible(channelKey: String): Boolean =
         prefs.getBoolean("tv_ch_vis_$channelKey", true)

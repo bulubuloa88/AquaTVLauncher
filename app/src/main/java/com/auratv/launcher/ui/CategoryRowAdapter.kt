@@ -21,12 +21,26 @@ class CategoryRowAdapter(
     private val scope: CoroutineScope,
     private val onAppClick: (AppItem) -> Unit,
     private val onAppLongClick: (AppItem, String, List<AppItem>) -> Unit,
-    private val onProgramClick: (TvChannelProgram) -> Unit
+    private val onProgramClick: (TvChannelProgram) -> Unit,
+    // [v1.0.5] Truyền callback giữ OK trên kênh TV và callback chế độ sắp xếp ứng dụng trực tiếp
+    private val onChannelLongClick: (String, String) -> Unit,
+    private val onReorderMove: (String, List<AppItem>) -> Unit,
+    private val onReorderFinish: () -> Unit
 ) : RecyclerView.Adapter<CategoryRowAdapter.CategoryViewHolder>() {
 
     private var rows: List<CategoryRow> = emptyList()
     private val sharedAppPool = RecyclerView.RecycledViewPool()
     private val sharedChannelPool = RecyclerView.RecycledViewPool()
+
+    // [v1.0.5] Lưu trạng thái ứng dụng đang được giữ để di chuyển trực tiếp
+    private var reorderingCategoryId: String? = null
+    private var reorderingPackageName: String? = null
+
+    fun setReorderingState(categoryId: String?, packageName: String?) {
+        reorderingCategoryId = categoryId
+        reorderingPackageName = packageName
+        notifyDataSetChanged()
+    }
 
     fun submitRows(newRows: List<CategoryRow>) {
         rows = newRows
@@ -60,22 +74,29 @@ class CategoryRowAdapter(
                 binding.tvCategoryCount.text = "(${row.channelPrograms.size})"
                 binding.rvApps.setRecycledViewPool(sharedChannelPool)
                 binding.rvApps.adapter = ChannelCardAdapter(
+                    channelKey = row.id,
+                    channelTitle = row.title,
                     programs = row.channelPrograms,
                     channelRepository = channelRepository,
                     prefs = prefs,
                     scope = scope,
-                    onProgramClick = onProgramClick
+                    onProgramClick = onProgramClick,
+                    onChannelLongClick = onChannelLongClick
                 )
             } else {
                 binding.tvCategoryCount.text = "(${row.apps.size})"
                 binding.rvApps.setRecycledViewPool(sharedAppPool)
                 binding.rvApps.adapter = AppCardAdapter(
                     categoryId = row.id,
-                    apps = row.apps,
+                    initialApps = row.apps,
                     appRepository = appRepository,
                     prefs = prefs,
                     onAppClick = onAppClick,
-                    onAppLongClick = onAppLongClick
+                    onAppLongClick = onAppLongClick,
+                    reorderingCategoryId = reorderingCategoryId,
+                    reorderingPackageName = reorderingPackageName,
+                    onReorderMove = onReorderMove,
+                    onReorderFinish = onReorderFinish
                 )
             }
         }

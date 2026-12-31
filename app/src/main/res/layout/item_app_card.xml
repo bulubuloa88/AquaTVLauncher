@@ -57,8 +57,8 @@
             android:src="@drawable/ic_lock"
             android:visibility="gone" />
 
-        <!-- Focus Border Overlay -->
-        <View
+        <!-- [v1.0.5] Thay View thường bằng FocusBorderView vẽ hiệu ứng viền động khít mép thẻ -->
+        <com.auratv.launcher.ui.FocusBorderView
             android:id="@+id/vFocusBorder"
             android:layout_width="match_parent"
             android:layout_height="match_parent"

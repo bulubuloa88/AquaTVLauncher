@@ -189,13 +189,34 @@
             android:paddingBottom="40dp" />
     </LinearLayout>
 
+    <!-- [v1.0.5] Banner hướng dẫn nổi phía dưới khi đang ở chế độ Giữ & Di chuyển ứng dụng -->
+    <TextView
+        android:id="@+id/tvReorderBanner"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="22dp"
+        android:background="@drawable/bg_dialog_panel"
+        android:elevation="18dp"
+        android:fontFamily="sans-serif-medium"
+        android:paddingStart="22dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="22dp"
+        android:paddingBottom="10dp"
+        android:text="Chế độ sắp xếp: Bấm ◄ ► để di chuyển  •  OK / Back để lưu"
+        android:textColor="#FBBF24"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
     <!-- Projectivy-style Right Settings Drawer Overlay -->
+    <!-- [v1.0.5] Khóa focus mặc định (blocksDescendants) khi drawer đang ẩn để trỏ màn hình chính không nhảy vào trong -->
     <FrameLayout
         android:id="@+id/settingsOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#80000000"
         android:clickable="true"
+        android:descendantFocusability="blocksDescendants"
         android:visibility="gone">
 
         <LinearLayout

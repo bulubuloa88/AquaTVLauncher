@@ -17,15 +17,23 @@ import kotlin.math.abs
 
 class AppCardAdapter(
     private val categoryId: String,
-    private var apps: List<AppItem>,
+    initialApps: List<AppItem>,
     private val appRepository: AppRepository,
     private val prefs: LauncherPrefs,
     private val onAppClick: (AppItem) -> Unit,
     private val onAppLongClick: (AppItem, String, List<AppItem>) -> Unit,
     // [v1.0.4] Thêm cardScale (0.66f = 2/3 trong mục Tìm kiếm) và isGridMode để tránh chồng icon dạng lưới
     private val cardScale: Float = 1.0f,
-    private val isGridMode: Boolean = false
+    private val isGridMode: Boolean = false,
+    // [v1.0.5] Hỗ trợ chế độ Giữ & Di chuyển ứng dụng liên tục bằng phím ◄ ►
+    private val reorderingCategoryId: String? = null,
+    private val reorderingPackageName: String? = null,
+    private val onReorderMove: ((String, List<AppItem>) -> Unit)? = null,
+    private val onReorderFinish: (() -> Unit)? = null
 ) : RecyclerView.Adapter<AppCardAdapter.AppViewHolder>() {
+
+    // [v1.0.5] Dùng MutableList để hoán đổi vị trí mượt ngay trong adapter khi người dùng giữ & di chuyển app
+    private val apps: MutableList<AppItem> = initialApps.toMutableList()
 
     companion object {
         private val FALLBACK_PALETTES = listOf(
@@ -41,7 +49,8 @@ class AppCardAdapter(
     }
 
     fun updateApps(newApps: List<AppItem>) {
-        apps = newApps
+        apps.clear()
+        apps.addAll(newApps)
         notifyDataSetChanged()
     }
 
@@ -62,6 +71,9 @@ class AppCardAdapter(
         fun bind(app: AppItem) {
             val ctx = binding.root.context
             val density = ctx.resources.displayMetrics.density
+            val isGrabbed = !isGridMode &&
+                reorderingCategoryId == categoryId &&
+                reorderingPackageName == app.packageName
 
             // [v1.0.4] Tính kích thước thẻ & icon theo tỷ lệ cardScale (2/3 khi hiển thị trong hộp thoại Tìm kiếm)
             val (baseWidthDp, baseHeightDp) = when (prefs.cardSize) {
@@ -85,7 +97,6 @@ class AppCardAdapter(
             frameLp.height = heightPx
             binding.cardFrame.layoutParams = frameLp
 
-            // Scale fallback icon cleanly when cardScale < 1f
             val iconSizePx = (46 * cardScale * density).toInt().coerceAtLeast((26 * density).toInt())
             val iconLp = binding.ivIcon.layoutParams
             iconLp.width = iconSizePx
@@ -101,9 +112,9 @@ class AppCardAdapter(
             binding.cardFrame.clipToOutline = true
 
             // App Label & Lock Badge
-            binding.tvAppLabel.text = app.label
+            binding.tvAppLabel.text = if (isGrabbed) "◄ ${app.label} ►" else app.label
             binding.tvAppLabel.textSize = if (isGridMode) 11f else 12f
-            binding.tvAppLabel.visibility = if (prefs.showAppLabels || isGridMode) View.VISIBLE else View.GONE
+            binding.tvAppLabel.visibility = if (prefs.showAppLabels || isGridMode || isGrabbed) View.VISIBLE else View.GONE
             binding.ivLockBadge.visibility =
                 if (prefs.isAppLocked(app.packageName)) View.VISIBLE else View.GONE
 
@@ -126,28 +137,29 @@ class AppCardAdapter(
                 binding.fallbackContainer.background = bg
             }
 
-            // [v1.0.4] Xử lý kiểu khung viền focus: mặc định tắt khung trên màn hình chính (chỉ dùng hiệu ứng lượn sóng + đổ bóng)
-            val focusStyle = prefs.focusBorderStyle
-            if (focusStyle == LauncherPrefs.FOCUS_STYLE_NONE && !isGridMode) {
-                binding.vFocusBorder.visibility = View.GONE
+            // [v1.0.5] Cấu hình hiệu ứng viền động FocusBorderView quanh thẻ ứng dụng
+            val effectiveStyle = if (isGridMode && prefs.focusBorderStyle == LauncherPrefs.FOCUS_STYLE_NONE) {
+                LauncherPrefs.FOCUS_STYLE_SUBTLE
             } else {
-                val strokeDp = if (focusStyle == LauncherPrefs.FOCUS_STYLE_GLOW) 3f else 2f
-                val borderColor = if (isGridMode && focusStyle == LauncherPrefs.FOCUS_STYLE_NONE) {
-                    0xCCFFFFFF.toInt()
-                } else {
-                    prefs.getAccentColor()
-                }
-                binding.vFocusBorder.background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = cornerPx
-                    setColor(Color.TRANSPARENT)
-                    setStroke((strokeDp * density).toInt(), borderColor)
-                }
-                binding.vFocusBorder.visibility = View.INVISIBLE
+                prefs.focusBorderStyle
             }
+            binding.vFocusBorder.configure(
+                style = effectiveStyle,
+                accentColor = prefs.getAccentColor(),
+                cornerRadiusPx = cornerPx
+            )
 
             WaveFocusHelper.resetRecycledCard(binding.cardRoot)
             binding.cardFrame.elevation = 2f * density
+
+            // [v1.0.5] Nếu thẻ này đang được giữ để di chuyển, tự động focus và làm nổi bật viền vàng cam
+            if (isGrabbed) {
+                binding.vFocusBorder.setFocusedState(focused = true, reordering = true)
+                binding.tvAppLabel.setTextColor(0xFFFBBF24.toInt())
+                binding.cardRoot.post { binding.cardRoot.requestFocus() }
+            } else {
+                binding.vFocusBorder.setFocusedState(focused = binding.cardRoot.hasFocus(), reordering = false)
+            }
 
             // [v1.0.4] Trong lưới Tìm kiếm (isGridMode) chỉ phóng nhẹ 1.07x tại chỗ thay vì lượn sóng ngang để không đè thẻ bên cạnh
             binding.cardRoot.setOnFocusChangeListener { v, hasFocus ->
@@ -158,27 +170,76 @@ class AppCardAdapter(
                 } else {
                     WaveFocusHelper.onCardFocusChanged(v, hasFocus, prefs.waveEffectEnabled)
                 }
-                binding.cardFrame.elevation = (if (hasFocus) 14f else 2f) * density
-                if (focusStyle != LauncherPrefs.FOCUS_STYLE_NONE || isGridMode) {
-                    binding.vFocusBorder.visibility = if (hasFocus) View.VISIBLE else View.INVISIBLE
-                }
+                binding.cardFrame.elevation = (if (hasFocus || isGrabbed) 14f else 2f) * density
+                binding.vFocusBorder.setFocusedState(focused = hasFocus, reordering = isGrabbed)
                 binding.tvAppLabel.setTextColor(
-                    if (hasFocus) Color.WHITE else 0xFFB8C4D6.toInt()
+                    when {
+                        isGrabbed -> 0xFFFBBF24.toInt()
+                        hasFocus -> Color.WHITE
+                        else -> 0xFFB8C4D6.toInt()
+                    }
                 )
             }
 
             binding.cardRoot.setOnClickListener {
-                onAppClick(app)
+                // [v1.0.5] Nếu đang ở chế độ sắp xếp, nhấn OK sẽ thả & lưu vị trí ứng dụng
+                if (isGrabbed) {
+                    onReorderFinish?.invoke()
+                } else {
+                    onAppClick(app)
+                }
             }
 
             binding.cardRoot.setOnLongClickListener {
-                onAppLongClick(app, categoryId, apps)
+                if (isGrabbed) {
+                    onReorderFinish?.invoke()
+                } else {
+                    onAppLongClick(app, categoryId, apps.toList())
+                }
                 true
             }
 
-            binding.cardRoot.setOnKeyListener { _, keyCode, event ->
-                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_MENU) {
-                    onAppLongClick(app, categoryId, apps)
+            binding.cardRoot.setOnKeyListener { v, keyCode, event ->
+                if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+
+                // [v1.0.5] Bắt phím ◄ ► để di chuyển ứng dụng liên tục khi đang giữ (Live Reorder Mode)
+                if (isGrabbed) {
+                    val pos = bindingAdapterPosition
+                    val rv = v.parent as? RecyclerView
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (pos > 0) {
+                                val moved = apps.removeAt(pos)
+                                apps.add(pos - 1, moved)
+                                notifyItemMoved(pos, pos - 1)
+                                rv?.scrollToPosition(pos - 1)
+                                onReorderMove?.invoke(categoryId, apps.toList())
+                            }
+                            return@setOnKeyListener true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (pos in 0 until apps.lastIndex) {
+                                val moved = apps.removeAt(pos)
+                                apps.add(pos + 1, moved)
+                                notifyItemMoved(pos, pos + 1)
+                                rv?.scrollToPosition(pos + 1)
+                                onReorderMove?.invoke(categoryId, apps.toList())
+                            }
+                            return@setOnKeyListener true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            // Chặn nhảy sang hàng khác khi đang giữ app
+                            return@setOnKeyListener true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BACK -> {
+                            onReorderFinish?.invoke()
+                            return@setOnKeyListener true
+                        }
+                    }
+                }
+
+                if (keyCode == KeyEvent.KEYCODE_MENU) {
+                    onAppLongClick(app, categoryId, apps.toList())
                     true
                 } else {
                     false

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">AquaTV-Launcher</string>
+    <!-- [v1.0.5] Mô tả hiển thị trong Cài đặt Hỗ trợ tiếp cận của Android TV -->
+    <string name="accessibility_service_desc">Cho phép AquaTV-Launcher bắt nút Home trên remote để luôn giữ làm màn hình chính thay cho launcher gốc.</string>
 </resources>

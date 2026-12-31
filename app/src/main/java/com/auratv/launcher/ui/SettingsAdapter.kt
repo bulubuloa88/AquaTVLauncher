@@ -1,5 +1,6 @@
 package com.auratv.launcher.ui
 
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -58,6 +59,19 @@ class SettingsAdapter(
                 binding.tvSettingBadge.text = item.badge
             }
             binding.root.setOnClickListener { item.onClick() }
+
+            // [v1.0.5] Khóa trỏ focus trong bảng Cài đặt: chặn nhảy ra màn hình chính khi bấm lên ở đầu,
+            // xuống ở cuối danh sách, hoặc bấm trái/phải
+            binding.root.setOnKeyListener { _, keyCode, event ->
+                if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+                val pos = bindingAdapterPosition
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                    KeyEvent.KEYCODE_DPAD_UP -> pos <= 0
+                    KeyEvent.KEYCODE_DPAD_DOWN -> pos >= itemCount - 1
+                    else -> false
+                }
+            }
         }
     }
 }
