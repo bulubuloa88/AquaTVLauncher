@@ -213,6 +213,8 @@ class AppCardAdapter(
                                 apps.add(pos - 1, moved)
                                 notifyItemMoved(pos, pos - 1)
                                 rv?.scrollToPosition(pos - 1)
+                                // [v1.0.6] Giữ chặt focus trên thẻ đang kéo sau khi hoán đổi vị trí
+                                v.post { v.requestFocus() }
                                 onReorderMove?.invoke(categoryId, apps.toList())
                             }
                             return@setOnKeyListener true
@@ -223,6 +225,8 @@ class AppCardAdapter(
                                 apps.add(pos + 1, moved)
                                 notifyItemMoved(pos, pos + 1)
                                 rv?.scrollToPosition(pos + 1)
+                                // [v1.0.6] Giữ chặt focus trên thẻ đang kéo sau khi hoán đổi vị trí
+                                v.post { v.requestFocus() }
                                 onReorderMove?.invoke(categoryId, apps.toList())
                             }
                             return@setOnKeyListener true
@@ -231,7 +235,11 @@ class AppCardAdapter(
                             // Chặn nhảy sang hàng khác khi đang giữ app
                             return@setOnKeyListener true
                         }
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BACK -> {
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER,
+                        KeyEvent.KEYCODE_BUTTON_A,
+                        KeyEvent.KEYCODE_BACK -> {
                             onReorderFinish?.invoke()
                             return@setOnKeyListener true
                         }

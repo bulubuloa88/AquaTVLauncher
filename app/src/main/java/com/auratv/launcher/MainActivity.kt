@@ -1,14 +1,17 @@
 package com.auratv.launcher
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,6 +28,8 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -72,6 +77,28 @@ class MainActivity : AppCompatActivity() {
     private var settingsPage: String = "root"
     // [v1.0.5] Cờ theo dõi trạng thái đang giữ ứng dụng để di chuyển vị trí
     private var isReorderingApps: Boolean = false
+    // [v1.0.6] Chống nhả phím OK (ACTION_UP) vô tình mở app ngay sau khi vừa thoát chế độ sắp xếp
+    private var reorderExitCooldownUntil: Long = 0L
+
+    // [v1.0.7] Bộ chọn file ảnh hệ thống (DocumentsUI / File Manager) để lấy hình nền từ bộ nhớ TV / USB
+    private val localWallpaperPicker =
+        registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+            if (uri != null) {
+                lifecycleScope.launch {
+                    val bmp = wallpaperRepository.saveLocalWallpaperFromUri(uri)
+                    if (bmp != null) {
+                        prefs.wallpaperThemeId = WallpaperRepository.THEME_LOCAL_CUSTOM
+                        binding.ivWallpaper.setImageBitmap(bmp)
+                        Toast.makeText(this@MainActivity, "Đã đổi hình nền từ bộ nhớ TV!", Toast.LENGTH_SHORT).show()
+                        if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "wallpaper") {
+                            renderSettingsPage("wallpaper")
+                        }
+                    } else {
+                        Toast.makeText(this@MainActivity, "Không thể đọc tệp ảnh này", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
 
     private val handler = Handler(Looper.getMainLooper())
     private val clockRunnable = object : Runnable {
@@ -126,6 +153,12 @@ class MainActivity : AppCompatActivity() {
             renderSettingsPage("system")
         }
         registerPackageListener()
+        // [v1.0.6] Đăng ký OnBackPressedCallback chuẩn Android 13/14 để nút Back luôn thoát chế độ sắp xếp & đóng Cài đặt
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                handleBackNavigation()
+            }
+        })
     }
 
     override fun onResume() {
@@ -208,9 +241,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     // [v1.0.5] Thoát chế độ sắp xếp và thông báo đã lưu
+    // [v1.0.6] Thêm cooldown 400ms để sự kiện nhả phím OK (ACTION_UP) không vô tình mở ứng dụng
     private fun finishReorderMode() {
         if (!isReorderingApps) return
         isReorderingApps = false
+        reorderExitCooldownUntil = System.currentTimeMillis() + 400L
         binding.tvReorderBanner.visibility = View.GONE
         categoryAdapter.setReorderingState(null, null)
         refreshCategoryRows()
@@ -222,6 +257,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnSettings.setOnClickListener { openSettingsDrawer("root") }
         binding.weatherWidget.setOnClickListener { showWeatherDialog() }
         binding.settingsOverlay.setOnClickListener { closeSettingsDrawer() }
+        // [v1.0.6] Cho phép bấm trực tiếp vào banner để lưu & thoát chế độ sắp xếp (khi dùng chuột/air mouse)
+        binding.tvReorderBanner.setOnClickListener { finishReorderMode() }
     }
 
     private fun applyTopMargin() {
@@ -268,10 +305,9 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 2001) {
             reloadTvChannels()
-        // [v1.0.5] Cập nhật lại trạng thái Hỗ trợ tiếp cận (ĐÃ BẬT/CHƯA BẬT) ngay khi quay lại từ Cài đặt Android
-        if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "system") {
-            renderSettingsPage("system")
-        }
+        } else if (requestCode == 2002) {
+            // [v1.0.7] Sau khi người dùng cấp quyền đọc bộ nhớ, tự động quét ảnh trong TV / USB
+            openLocalImageScannerDialog()
         }
     }
 
@@ -420,13 +456,89 @@ class MainActivity : AppCompatActivity() {
         // Immediately show gradient so startup is instant
         binding.ivWallpaper.setImageDrawable(wallpaperRepository.createGradientDrawable(theme))
 
-        if (theme.isOnlineBing) {
+        // [v1.0.7] Hỗ trợ tải hình nền Local đã lưu từ bộ nhớ TV / USB
+        if (theme.id == WallpaperRepository.THEME_LOCAL_CUSTOM) {
+            lifecycleScope.launch {
+                val bmp = wallpaperRepository.loadLocalWallpaper()
+                if (bmp != null && prefs.wallpaperThemeId == WallpaperRepository.THEME_LOCAL_CUSTOM) {
+                    binding.ivWallpaper.setImageBitmap(bmp)
+                }
+            }
+        } else if (theme.isOnlineBing) {
             lifecycleScope.launch {
                 val bmp = wallpaperRepository.loadBingWallpaper(prefs.bingWallpaperIndex)
                 if (bmp != null && wallpaperRepository.getThemeById(prefs.wallpaperThemeId).isOnlineBing) {
                     binding.ivWallpaper.setImageBitmap(bmp)
                 }
             }
+        }
+    }
+
+    // [v1.0.7] Mở trình chọn ảnh hệ thống; nếu Android TV không có trình chọn file mặc định thì tự chuyển sang trình quét ảnh tích hợp
+    private fun launchLocalWallpaperPicker() {
+        try {
+            localWallpaperPicker.launch("image/*")
+        } catch (_: Exception) {
+            requestStorageAndScanLocalImages()
+        }
+    }
+
+    // [v1.0.7] Xin quyền đọc ảnh (READ_MEDIA_IMAGES trên Android 13+, READ_EXTERNAL_STORAGE trên bản cũ) rồi quét bộ nhớ TV / USB
+    private fun requestStorageAndScanLocalImages() {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_IMAGES
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED) {
+            openLocalImageScannerDialog()
+        } else {
+            ActivityCompat.requestPermissions(this, arrayOf(perm), 2002)
+        }
+    }
+
+    // [v1.0.7] Hiển thị danh sách ảnh tìm thấy trong Pictures, Download, DCIM, Wallpapers và USB để chọn trực tiếp bằng remote TV
+    private fun openLocalImageScannerDialog() {
+        Toast.makeText(this, "Đang quét ảnh trong bộ nhớ TV & USB...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val files = wallpaperRepository.scanLocalImages()
+            if (files.isEmpty()) {
+                Toast.makeText(
+                    this@MainActivity,
+                    "Không tìm thấy ảnh nào trong Pictures / Download / USB",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+            val labels = files.map { f ->
+                val parent = f.parentFile?.name ?: ""
+                if (parent.isNotEmpty()) "${f.name}  ($parent)" else f.name
+            }.toTypedArray()
+
+            AlertDialog.Builder(this@MainActivity, R.style.Theme_AuraDialog)
+                .setTitle("Chọn ảnh hình nền (${files.size} ảnh)")
+                .setItems(labels) { _, which ->
+                    val chosen = files[which]
+                    lifecycleScope.launch {
+                        val bmp = wallpaperRepository.saveLocalWallpaperFromFile(chosen)
+                        if (bmp != null) {
+                            prefs.wallpaperThemeId = WallpaperRepository.THEME_LOCAL_CUSTOM
+                            binding.ivWallpaper.setImageBitmap(bmp)
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Đã đặt hình nền: ${chosen.name}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            if (binding.settingsOverlay.visibility == View.VISIBLE && settingsPage == "wallpaper") {
+                                renderSettingsPage("wallpaper")
+                            }
+                        } else {
+                            Toast.makeText(this@MainActivity, "Không thể mở ảnh ${chosen.name}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                .setNegativeButton("Đóng", null)
+                .show()
         }
     }
 
@@ -1044,8 +1156,25 @@ class MainActivity : AppCompatActivity() {
 
             "wallpaper" -> {
                 binding.tvSettingsTitle.text = "Hình nền"
-                binding.tvSettingsSubtitle.text = "Chọn nền tĩnh hoặc ảnh Bing HD"
+                binding.tvSettingsSubtitle.text = "Chọn ảnh trong TV/USB, ảnh Bing HD hoặc nền Gradient"
                 val entries = mutableListOf<SettingEntry>()
+                // [v1.0.7] 2 nút chọn ảnh hình nền cục bộ: dùng File Manager hệ thống hoặc quét trực tiếp Pictures/Download/USB
+                entries.add(
+                    SettingEntry(
+                        id = "wp_pick_local",
+                        title = "Chọn ảnh từ bộ nhớ TV (File Manager)",
+                        subtitle = "Mở trình chọn tệp của TV để chọn ảnh bất kỳ",
+                        badge = "Chọn"
+                    ) { launchLocalWallpaperPicker() }
+                )
+                entries.add(
+                    SettingEntry(
+                        id = "wp_scan_local",
+                        title = "Quét ảnh có sẵn trong TV / USB",
+                        subtitle = "Tự tìm ảnh trong Pictures, Download, DCIM và ổ USB",
+                        badge = "Quét"
+                    ) { requestStorageAndScanLocalImages() }
+                )
                 entries.add(
                     SettingEntry(
                         id = "dim",
@@ -1074,16 +1203,26 @@ class MainActivity : AppCompatActivity() {
                 }
                 for (theme in WallpaperRepository.THEMES) {
                     val selected = prefs.wallpaperThemeId == theme.id
+                    val sub = when {
+                        theme.id == WallpaperRepository.THEME_LOCAL_CUSTOM ->
+                            if (wallpaperRepository.hasLocalWallpaper()) "Đã lưu ảnh từ TV/USB (nhấn để dùng lại)" else "Chưa chọn ảnh (nhấn để chọn từ TV/USB)"
+                        theme.isOnlineBing -> "Tải ảnh 1080p miễn phí từ Bing"
+                        else -> "Nền gradient nhẹ, siêu mượt"
+                    }
                     entries.add(
                         SettingEntry(
                             id = "wp_${theme.id}",
                             title = theme.name,
-                            subtitle = if (theme.isOnlineBing) "Tải ảnh 1080p miễn phí từ Bing" else "Nền gradient nhẹ, siêu mượt",
+                            subtitle = sub,
                             badge = if (selected) "ĐANG DÙNG" else ""
                         ) {
-                            prefs.wallpaperThemeId = theme.id
-                            applyWallpaper()
-                            renderSettingsPage("wallpaper")
+                            if (theme.id == WallpaperRepository.THEME_LOCAL_CUSTOM && !wallpaperRepository.hasLocalWallpaper()) {
+                                requestStorageAndScanLocalImages()
+                            } else {
+                                prefs.wallpaperThemeId = theme.id
+                                applyWallpaper()
+                                renderSettingsPage("wallpaper")
+                            }
                         }
                     )
                 }
@@ -1717,9 +1856,35 @@ class MainActivity : AppCompatActivity() {
     // D-Pad & Back Key Handling
     // =========================================================================
 
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        // [v1.0.5] Nếu đang ở chế độ Giữ & Di chuyển ứng dụng, nhấn Back sẽ lưu và thoát chế độ sắp xếp
+    // [v1.0.6] Chặn và xử lý trực tiếp nút OK / Enter / Back ở cấp Activity khi đang Giữ & Di chuyển ứng dụng
+    // đảm bảo thoát chế độ sắp xếp 100% trên mọi loại remote Android TV
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val keyCode = event.keyCode
+        val isConfirmKey = keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            keyCode == KeyEvent.KEYCODE_ENTER ||
+            keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER ||
+            keyCode == KeyEvent.KEYCODE_BUTTON_A
+        val isBackKey = keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE
+
+        if (isReorderingApps) {
+            if (isConfirmKey || isBackKey) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    finishReorderMode()
+                }
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                return true
+            }
+        } else if (System.currentTimeMillis() < reorderExitCooldownUntil && (isConfirmKey || isBackKey)) {
+            // Chặn sự kiện ACTION_UP ngay sau khi vừa bấm OK/Back thoát chế độ sắp xếp
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    // [v1.0.6] Tách logic xử lý nút Back dùng chung cho cả OnBackPressedDispatcher (Android 13/14+) và bản cũ
+    private fun handleBackNavigation() {
         if (isReorderingApps) {
             finishReorderMode()
             return
@@ -1736,6 +1901,11 @@ class MainActivity : AppCompatActivity() {
         // On a TV Home Launcher, pressing Back on the home screen should not exit the launcher.
         // Instead, scroll smoothly back to top row.
         binding.rvCategories.smoothScrollToPosition(0)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        handleBackNavigation()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

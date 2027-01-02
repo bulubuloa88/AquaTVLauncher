@@ -11,8 +11,8 @@ android {
         applicationId = "com.aquatv.launcher"
         minSdk = 23
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 8
+        versionName = "1.0.7"
     }
 
     buildTypes {
